@@ -20,7 +20,7 @@ Problems never crash the loop: an unknown tool name, malformed JSON arguments or
 ## What this agent is, and is not
 
 - It has **no search or browsing tool**. The "research" is the model recording facts from its own training knowledge. The `source` it names is written by the model and is **not verified**, so treat it as a hint, not a citation.
-- It is a teaching-sized agent (about 100 lines of loop code), not a production research system. The natural next step is a real retrieval tool (web search or a document index) so that facts and sources can be checked.
+- It is a teaching-sized agent (the loop itself is 25 lines), not a production research system. The natural next step is a real retrieval tool (web search or a document index) so that facts and sources can be checked.
 
 ## Run it
 

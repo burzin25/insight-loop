@@ -106,51 +106,67 @@ def run_agent(
     final_answer, stopped_because = None, "max_steps"
 
     for n in range(1, max_steps + 1):
-        sent = len(messages)
-        started = time.perf_counter()
+        sent, started = len(messages), time.perf_counter()
         response = client.chat.completions.create(  # THINK
             model=model, messages=messages, tools=TOOLS
         )
         choice = response.choices[0]
         message = choice.message
-        step = {
-            "n": n,
-            "messages_sent": sent,
-            "latency_s": round(time.perf_counter() - started, 2),
-            "usage": _usage(response),
-            "finish_reason": choice.finish_reason,
-            "content": message.content,
-            "tool_calls": [],
-        }
+        step = _new_step(n, sent, started, response)
+        steps.append(step)
 
         if not message.tool_calls:  # EXIT
             final_answer = message.content
-            stopped_because = "model_finished" if choice.finish_reason == "stop" else choice.finish_reason
+            stopped_because = _stop_reason(choice)
             step["facts_after"] = list(kb.facts)
-            steps.append(step)
             if on_step:
                 on_step(step)
             break
 
         messages.append(_assistant_message(message))
         for call in message.tool_calls:  # ACT
-            result = kb.run_tool(call.function.name, call.function.arguments)
-            messages.append(  # OBSERVE
-                {"role": "tool", "tool_call_id": call.id, "content": result}
-            )
-            step["tool_calls"].append(
-                {
-                    "id": call.id,
-                    "name": call.function.name,
-                    "arguments": call.function.arguments,
-                    "result": result,
-                }
-            )
+            fn = call.function
+            result = kb.run_tool(fn.name, fn.arguments)
+            messages.append(_tool_message(call.id, result))  # OBSERVE
+            step["tool_calls"].append(_call_record(call, result))
         step["facts_after"] = list(kb.facts)  # STATE
-        steps.append(step)
         if on_step:
             on_step(step)
 
+    return _trace(topic, model, steps, final_answer, stopped_because, kb)
+
+
+def _new_step(n: int, sent: int, started: float, response: Any) -> dict:
+    choice = response.choices[0]
+    return {
+        "n": n,
+        "messages_sent": sent,
+        "latency_s": round(time.perf_counter() - started, 2),
+        "usage": _usage(response),
+        "finish_reason": choice.finish_reason,
+        "content": choice.message.content,
+        "tool_calls": [],
+    }
+
+
+def _tool_message(call_id: str, result: str) -> dict:
+    return {"role": "tool", "tool_call_id": call_id, "content": result}
+
+
+def _stop_reason(choice: Any) -> str:
+    return "model_finished" if choice.finish_reason == "stop" else choice.finish_reason
+
+
+def _call_record(call: Any, result: str) -> dict:
+    return {
+        "id": call.id,
+        "name": call.function.name,
+        "arguments": call.function.arguments,
+        "result": result,
+    }
+
+
+def _trace(topic, model, steps, final_answer, stopped_because, kb) -> dict:
     return {
         "topic": topic,
         "model": model,
