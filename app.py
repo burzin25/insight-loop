@@ -1,97 +1,55 @@
+"""Streamlit app.  Usage: streamlit run app.py"""
+
 import streamlit as st
-import json
-from openai import OpenAI
 from dotenv import load_dotenv
 
-load_dotenv()
-client = OpenAI()
+from insightloop.agent import run_agent
 
-# --- STREAMLIT UI SETUP ---
+load_dotenv()
+
 st.set_page_config(page_title="InsightLoop Agent", page_icon="🤖")
 st.title("🤖 InsightLoop: Research Agent")
-st.markdown(
-    "This agent uses a **ReAct loop** to research topics and synthesize reports."
+st.markdown("A small tool-calling loop that records facts, then writes a report. No agent framework.")
+st.caption(
+    "Facts come from the model's own knowledge (there is no search tool), "
+    "and the sources it names are not verified."
 )
 
-# Initialize session state for memory
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "knowledge_base" not in st.session_state:
-    st.session_state.knowledge_base = []
+if "history" not in st.session_state:
+    st.session_state.history = []  # [{"topic", "answer", "facts"}]
 
-
-# --- AGENT TOOLS ---
-def record_fact(fact, source):
-    st.session_state.knowledge_base.append({"fact": fact, "source": source})
-    return f"Logged: {fact}"
-
-
-tools = [
-    {
-        "type": "function",
-        "function": {
-            "name": "record_fact",
-            "description": "Save a fact discovered during research",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "fact": {"type": "string"},
-                    "source": {"type": "string"},
-                },
-                "required": ["fact", "source"],
-            },
-        },
-    }
-]
-
-# --- THE PRODUCTION LOOP ---
-user_input = st.chat_input("What should I research today?")
-
-if user_input:
-    # Add user message to UI
-    st.session_state.messages.append({"role": "user", "content": user_input})
+for turn in st.session_state.history:
     with st.chat_message("user"):
-        st.write(user_input)
-
-    # Start the Agent Loop
+        st.write(turn["topic"])
     with st.chat_message("assistant"):
-        with st.status("Agent is thinking...", expanded=True) as status:
-            # Internal Loop Logic
-            curr_messages = [
-                {
-                    "role": "system",
-                    "content": "You are a research agent. Record at least 3 facts before summarizing.",
-                },
-                {"role": "user", "content": user_input},
-            ]
+        st.write(turn["answer"])
 
-            while True:
-                response = client.chat.completions.create(
-                    model="gpt-4o", messages=curr_messages, tools=tools
-                )
+topic = st.chat_input("What should I research today?")
 
-                msg = response.choices[0].message
-                if msg.tool_calls:
-                    curr_messages.append(msg)
-                    for tool in msg.tool_calls:
-                        args = json.loads(tool.function.arguments)
-                        st.write(f"🔍 Found fact: {args['fact']}")
-                        result = record_fact(**args)
-                        curr_messages.append(
-                            {"role": "tool", "content": result, "tool_call_id": tool.id}
-                        )
-                else:
-                    final_answer = msg.content
-                    status.update(
-                        label="Research Complete!", state="complete", expanded=False
-                    )
-                    break
+if topic:
+    with st.chat_message("user"):
+        st.write(topic)
+    with st.chat_message("assistant"):
+        with st.status("Agent is working...", expanded=True) as status:
 
-        st.write(final_answer)
-        st.session_state.messages.append({"role": "assistant", "content": final_answer})
+            def show_step(step: dict) -> None:
+                for call in step["tool_calls"]:
+                    st.write(f"Step {step['n']}: `{call['name']}` {call['arguments']}")
 
-# Sidebar to show the "State" (The Knowledge Base)
+            try:
+                trace = run_agent(topic, on_step=show_step)
+            except Exception as exc:  # e.g. missing key, network error
+                status.update(label="The agent hit an error", state="error")
+                st.error(str(exc))
+                st.stop()
+            note = "" if trace["stopped_because"] == "model_finished" else f" (stopped: {trace['stopped_because']})"
+            status.update(label=f"Done in {trace['totals']['model_calls']} model calls{note}", state="complete", expanded=False)
+        answer = trace["final_answer"] or "The agent did not finish within its step limit."
+        st.write(answer)
+    st.session_state.history.append({"topic": topic, "answer": answer, "facts": trace["facts"]})
+
 with st.sidebar:
-    st.header("Stored Facts")
-    for i, entry in enumerate(st.session_state.knowledge_base):
-        st.info(f"{i + 1}. {entry['fact']} \n\n *Source: {entry['source']}*")
+    st.header("Facts from the latest run")
+    latest = st.session_state.history[-1]["facts"] if st.session_state.history else []
+    for i, entry in enumerate(latest, 1):
+        st.info(f"{i}. {entry['fact']}\n\n*Source named by the model: {entry['source']}*")
